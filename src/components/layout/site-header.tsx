@@ -36,6 +36,12 @@ export function SiteHeader() {
           >
             Dashboard
           </Link>
+          <Link
+            href="/test-tools"
+            className="text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Test Tools
+          </Link>
         </nav>
       </div>
     </header>

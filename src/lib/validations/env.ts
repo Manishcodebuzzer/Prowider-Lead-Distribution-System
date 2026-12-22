@@ -52,3 +52,43 @@ export function getPaymentWebhookSecret(): string | null {
   );
   return parsed.success ? parsed.data : null;
 }
+
+const testToolsSecretSchema = z
+  .string()
+  .trim()
+  .min(16, "TEST_TOOLS_SECRET must be at least 16 characters");
+
+/**
+ * Lazily validates and returns the server-side secret protecting /test-tools APIs.
+ * Returns null if missing or too short so callers fail closed without leaking values.
+ */
+export function getTestToolsSecret(): string | null {
+  const parsed = testToolsSecretSchema.safeParse(process.env.TEST_TOOLS_SECRET);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Test tools are disabled in production unless ALLOW_TEST_TOOLS="true" is explicitly set.
+ */
+export function isTestToolsEnabled(): boolean {
+  if (process.env.NODE_ENV === "production") {
+    return process.env.ALLOW_TEST_TOOLS === "true";
+  }
+  return true;
+}
+
+export interface TestToolsEnvUrls {
+  nodeEnv: string;
+  databaseUrl: string | undefined;
+  testDatabaseUrl: string | undefined;
+  productionDatabaseUrl: string | undefined;
+}
+
+export function getTestToolsEnvUrls(): TestToolsEnvUrls {
+  return {
+    nodeEnv: process.env.NODE_ENV ?? "development",
+    databaseUrl: process.env.DATABASE_URL?.trim() || undefined,
+    testDatabaseUrl: process.env.TEST_DATABASE_URL?.trim() || undefined,
+    productionDatabaseUrl: process.env.PRODUCTION_DATABASE_URL?.trim() || undefined,
+  };
+}
