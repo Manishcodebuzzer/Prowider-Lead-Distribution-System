@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Database,
   GitBranch,
+  LayoutDashboard,
   ShieldCheck,
   Workflow,
 } from "lucide-react";
@@ -21,36 +22,54 @@ const capabilities = [
   {
     title: "Structured Lead Capture",
     description:
-      "Incoming lead submissions will be strictly validated with Zod schemas before reaching the business layer.",
+      "Incoming customer enquiries are normalized and strictly validated with Zod schemas before reaching the business layer.",
     icon: ShieldCheck,
   },
   {
     title: "Automated Distribution",
     description:
-      "Dedicated service modules isolate routing rules so leads are assigned consistently and transparently.",
+      "Transactional routing combines mandatory providers with fair, persistent round-robin selection and atomic quota tracking.",
     icon: Workflow,
   },
   {
     title: "PostgreSQL & Prisma ORM",
     description:
-      "Relational persistence is configured with PostgreSQL and Prisma to ensure integrity across future workflows.",
+      "Row-level locking, unique constraints, and check constraints preserve data integrity under concurrent requests.",
     icon: Database,
   },
   {
-    title: "Modular Architecture",
+    title: "Live Provider Overview",
     description:
-      "Clear boundaries separate UI components, API routes, validation schemas, database access, and shared types.",
+      "Track all providers, monthly quota limits, subscription statuses, and lead assignments with automatic visibility-aware updates.",
     icon: GitBranch,
   },
 ] as const;
 
 const architectureLayers = [
-  { path: "src/app/", detail: "Next.js App Router pages, layouts, and API route handlers" },
-  { path: "src/components/", detail: "Reusable UI primitives and shared layout components" },
-  { path: "src/services/", detail: "Domain business logic kept outside React components" },
-  { path: "src/lib/db/", detail: "Database client configuration and server-only access" },
-  { path: "src/lib/validations/", detail: "Zod schemas for input and environment validation" },
-  { path: "src/types/", detail: "Shared TypeScript interfaces and contract definitions" },
+  {
+    path: "src/app/",
+    detail: "Next.js App Router pages, customer enquiry form, dashboard, and API routes",
+  },
+  {
+    path: "src/components/",
+    detail: "Reusable UI primitives, enquiry form, polling hook, and dashboard views",
+  },
+  {
+    path: "src/services/",
+    detail: "Transactional allocation, lead recovery, provider, and webhook business logic",
+  },
+  {
+    path: "src/lib/db/",
+    detail: "Database client configuration and server-only PostgreSQL access",
+  },
+  {
+    path: "src/lib/validations/",
+    detail: "Zod schemas for leads, providers, subscriptions, webhooks, and env config",
+  },
+  {
+    path: "src/types/",
+    detail: "Shared TypeScript interfaces and API response contracts",
+  },
 ] as const;
 
 export default function HomePage() {
@@ -60,29 +79,31 @@ export default function HomePage() {
         id="overview"
         className="flex flex-col items-start gap-6 border-b pb-16"
       >
-        <Badge variant="secondary">Phase 1 &middot; Project Foundation</Badge>
+        <Badge variant="secondary">Lead Generation &amp; Automatic Distribution</Badge>
 
         <div className="max-w-3xl space-y-4">
           <h1 className="text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
             Prowider &ndash; Lead Generation &amp; Automatic Distribution System
           </h1>
           <p className="text-lg leading-relaxed text-muted-foreground">
-            A full-stack platform designed to capture qualified leads and route
-            them automatically with reliable, maintainable architecture. This
-            initial foundation configures the Next.js App Router, TypeScript,
-            Tailwind CSS, shadcn/ui conventions, Zod, and Prisma with PostgreSQL.
+            Submit customer service enquiries and monitor automated lead
+            allocation across providers, service roles, monthly quotas, and
+            subscriptions in real time.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <Button asChild size="lg">
-            <Link href="#architecture">
-              View Architecture
+            <Link href="/request-service">
+              Request a Service
               <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
           </Button>
           <Button asChild variant="outline" size="lg">
-            <Link href="/api/health">Health Endpoint</Link>
+            <Link href="/dashboard">
+              <LayoutDashboard className="size-4" aria-hidden="true" />
+              Open Provider Dashboard
+            </Link>
           </Button>
         </div>
       </section>
@@ -90,11 +111,11 @@ export default function HomePage() {
       <section className="py-16">
         <div className="mb-8 space-y-2">
           <h2 className="text-2xl font-semibold tracking-tight text-foreground">
-            Core Design Pillars
+            Core Platform Capabilities
           </h2>
           <p className="max-w-2xl text-sm text-muted-foreground">
-            Prepared for incremental development across schema design, lead
-            distribution logic, and operational workflows.
+            Designed for reliable lead routing, transparent quota enforcement,
+            and safe recovery.
           </p>
         </div>
 
