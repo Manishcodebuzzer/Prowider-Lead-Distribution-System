@@ -35,3 +35,20 @@ export function getServerEnv(): ServerEnv {
 
   return parsed.data;
 }
+
+const webhookSecretSchema = z
+  .string()
+  .trim()
+  .min(16, "PAYMENT_WEBHOOK_SECRET must be at least 16 characters");
+
+/**
+ * Lazily validates and returns the shared HMAC secret for payment webhooks.
+ * Returns null if unconfigured so callers can emit a safe HTTP error without
+ * exposing environment values.
+ */
+export function getPaymentWebhookSecret(): string | null {
+  const parsed = webhookSecretSchema.safeParse(
+    process.env.PAYMENT_WEBHOOK_SECRET,
+  );
+  return parsed.success ? parsed.data : null;
+}

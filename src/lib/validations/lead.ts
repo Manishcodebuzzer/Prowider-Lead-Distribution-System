@@ -44,6 +44,7 @@ export const leadListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.nativeEnum(LeadStatus).optional(),
   serviceSlug: z.string().trim().min(1).max(80).optional(),
+  providerId: z.string().uuid("Invalid provider ID format").optional(),
   search: z.string().trim().min(1).max(150).optional(),
   sortBy: z.enum(["createdAt", "updatedAt"]).default("createdAt"),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),

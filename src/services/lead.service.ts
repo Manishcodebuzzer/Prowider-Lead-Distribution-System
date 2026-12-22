@@ -143,13 +143,21 @@ export async function createAndAllocateLead(
 
 export async function listLeads(
   query: LeadListQuery,
+  options?: LeadServiceOptions,
 ): Promise<PaginatedResponse<LeadDto>> {
-  const prisma = getPrismaClient();
+  const prisma = options?.prisma ?? getPrismaClient();
 
   const where: Prisma.LeadWhereInput = {
     ...(query.status ? { status: query.status } : {}),
     ...(query.serviceSlug
       ? { service: { slug: query.serviceSlug } }
+      : {}),
+    ...(query.providerId
+      ? {
+          assignments: {
+            some: { providerId: query.providerId },
+          },
+        }
       : {}),
     ...(query.search
       ? {
@@ -316,4 +324,99 @@ export async function getLeadAttempts(
     attemptedAt: attempt.attemptedAt.toISOString(),
     completedAt: attempt.completedAt?.toISOString() ?? null,
   }));
+}
+
+interface LockedRetryLeadRow {
+  id: string;
+  service_id: string;
+  status: LeadStatus;
+}
+
+/**
+ * Safely retries allocation for a PENDING_ALLOCATION or FAILED lead.
+ * Reuses the existing Phase 4 allocation engine and records a new AllocationAttempt.
+ * Concurrent retries are serialized via row locks inside allocateLeadAtomically so a
+ * lead can never be double-allocated or have its ALLOCATED status reverted.
+ */
+export async function retryLeadAllocation(
+  leadId: string,
+  options?: LeadServiceOptions,
+): Promise<CreateLeadResultDto> {
+  const prisma = options?.prisma ?? getPrismaClient();
+
+  const captured = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<LockedRetryLeadRow[]>`
+      SELECT "id", "service_id", "status"
+      FROM "leads"
+      WHERE "id" = ${leadId}::uuid
+      FOR UPDATE
+    `;
+    const lead = rows[0];
+    if (!lead) {
+      throw new NotFoundError("Lead not found.", "LEAD_NOT_FOUND");
+    }
+
+    if (lead.status === LeadStatus.ALLOCATED) {
+      throw new ConflictError(
+        "Lead has already been allocated and cannot be retried.",
+        "LEAD_ALREADY_ALLOCATED",
+      );
+    }
+
+    const attempt = await tx.allocationAttempt.create({
+      data: {
+        leadId: lead.id,
+        status: AllocationAttemptStatus.PENDING,
+      },
+      select: { id: true },
+    });
+
+    return {
+      leadId: lead.id,
+      serviceId: lead.service_id,
+      attemptId: attempt.id,
+    };
+  }, ALLOCATION_TRANSACTION_OPTIONS);
+
+  try {
+    return await allocateLeadAtomically(prisma, {
+      leadId: captured.leadId,
+      attemptId: captured.attemptId,
+      serviceId: captured.serviceId,
+      monthStart: getUtcMonthStart(),
+    });
+  } catch (error) {
+    if (error instanceof AllocationRuleError) {
+      const failed = await recordBusinessAllocationFailure(prisma, {
+        leadId: captured.leadId,
+        attemptId: captured.attemptId,
+        reason: `${error.code}: ${error.message}`,
+      });
+
+      return {
+        lead: failed.lead,
+        assignments: [],
+        attempt: failed.attempt,
+      };
+    }
+
+    if (
+      error instanceof ConflictError &&
+      error.code === "LEAD_ALREADY_ALLOCATED"
+    ) {
+      await prisma.allocationAttempt.update({
+        where: { id: captured.attemptId },
+        data: {
+          status: AllocationAttemptStatus.FAILED,
+          failureReason:
+            "LEAD_ALREADY_ALLOCATED: Lead was already allocated by a concurrent request.",
+          completedAt: new Date(),
+        },
+      });
+      throw error;
+    }
+
+    // Unexpected infrastructure/database failure: leave lead eligible for safe recovery.
+    throw error;
+  }
 }

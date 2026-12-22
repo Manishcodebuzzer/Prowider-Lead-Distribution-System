@@ -8,7 +8,7 @@ import {
   Prisma,
   type PrismaClient,
 } from "@/generated/prisma/client";
-import { AllocationRuleError } from "@/lib/errors";
+import { AllocationRuleError, ConflictError } from "@/lib/errors";
 import {
   selectProvidersForService,
   type AllocationCandidate,
@@ -41,6 +41,11 @@ interface LockedServiceRow {
 interface LockedAllocationStateRow {
   id: string;
   rotation_index: number;
+}
+
+interface LockedLeadStatusRow {
+  id: string;
+  status: LeadStatus;
 }
 
 interface CandidateProviderRow {
@@ -115,6 +120,27 @@ export async function allocateLeadAtomically(
       throw new AllocationRuleError(
         "ALLOCATION_STATE_MISSING",
         `Allocation state is missing for service "${serviceRow.slug}".`,
+      );
+    }
+
+    // 2b. Lock the target lead row and prevent double-allocation on concurrent retries.
+    const leadRows = await tx.$queryRaw<LockedLeadStatusRow[]>`
+      SELECT "id", "status"
+      FROM "leads"
+      WHERE "id" = ${params.leadId}::uuid
+      FOR UPDATE
+    `;
+    const leadRow = leadRows[0];
+    if (!leadRow) {
+      throw new AllocationRuleError(
+        "SERVICE_INACTIVE",
+        "Target lead was not found during allocation.",
+      );
+    }
+    if (leadRow.status === LeadStatus.ALLOCATED) {
+      throw new ConflictError(
+        "Lead has already been allocated.",
+        "LEAD_ALREADY_ALLOCATED",
       );
     }
 
@@ -309,13 +335,21 @@ export async function recordBusinessAllocationFailure(
   const completedAt = new Date();
 
   return prisma.$transaction(async (tx) => {
+    // Only transition lead to FAILED if it has not already been ALLOCATED by a concurrent request.
+    await tx.lead.updateMany({
+      where: {
+        id: params.leadId,
+        status: { not: LeadStatus.ALLOCATED },
+      },
+      data: {
+        status: LeadStatus.FAILED,
+        allocationFailureReason: params.reason,
+      },
+    });
+
     const [updatedLead, updatedAttempt] = await Promise.all([
-      tx.lead.update({
+      tx.lead.findUniqueOrThrow({
         where: { id: params.leadId },
-        data: {
-          status: LeadStatus.FAILED,
-          allocationFailureReason: params.reason,
-        },
         include: {
           service: {
             select: { id: true, name: true, slug: true },
