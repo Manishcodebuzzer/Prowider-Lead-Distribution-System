@@ -84,6 +84,21 @@ export function getNotificationsAdminSecret(): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+const adminApiSecretSchema = z
+  .string()
+  .trim()
+  .min(16, "ADMIN_API_SECRET must be at least 16 characters");
+
+/**
+ * Lazily validates and returns the server-side secret protecting admin/provider
+ * management APIs, lead reads/retries, subscriptions, and payment events.
+ * Returns null if missing or too short so callers fail closed without leaking values.
+ */
+export function getAdminApiSecret(): string | null {
+  const parsed = adminApiSecretSchema.safeParse(process.env.ADMIN_API_SECRET);
+  return parsed.success ? parsed.data : null;
+}
+
 /**
  * Test tools are disabled in production unless ALLOW_TEST_TOOLS="true" is explicitly set.
  */

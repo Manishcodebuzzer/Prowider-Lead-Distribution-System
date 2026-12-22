@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { assertAdminAccess } from "@/lib/admin-auth";
 import { handleApiError, ValidationError } from "@/lib/errors";
 import {
   providerQuotaParamSchema,
@@ -12,6 +13,11 @@ interface RouteContext {
 }
 
 export async function PUT(request: Request, context: RouteContext) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     const { id, month } = providerQuotaParamSchema.parse(await context.params);
 

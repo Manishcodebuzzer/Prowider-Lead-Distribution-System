@@ -26,7 +26,7 @@ npm run build
 npm run start
 ```
 
-`npm run build` runs `next build` (Turbopack) and serves both static pages (`/`, `/request-service`, `/dashboard`) and dynamic server routes (`/test-tools`, `/api/**`).
+`npm run build` runs `prisma generate && next build` (Turbopack), and `postinstall` also runs `prisma generate`, ensuring the gitignored `src/generated/prisma/` client is always generated during Vercel installs and builds.
 
 ---
 
@@ -40,6 +40,7 @@ Configure these securely in your hosting platform's environment settings (never 
 | `DATABASE_URL_UNPOOLED` | **Yes (for migrations)** | Direct PostgreSQL connection string used by `prisma migrate deploy` via `prisma7.config.ts` |
 | `NODE_ENV` | **Yes** | Set to `production` |
 | `NEXT_PUBLIC_APP_URL` | Optional | Public HTTPS origin of the deployment |
+| `ADMIN_API_SECRET` | **Yes** | Unique random secret (min 16 chars) protecting `/api/providers/**`, lead reads/retry, `POST /api/subscribe`, `GET /api/payments/events`, and `/dashboard` unlock |
 | `PAYMENT_WEBHOOK_SECRET` | **Yes (for webhooks)** | Unique random secret, minimum 16 characters |
 | `NOTIFICATIONS_ADMIN_SECRET` | **Yes (for notification retries)** | Unique random secret, minimum 16 characters; must be distinct from other secrets |
 | `ALLOW_TEST_TOOLS` | Recommended: unset / `"false"` | Test tools are **disabled by default** in production; only set `"true"` in isolated staging environments |
@@ -60,28 +61,24 @@ Configure these securely in your hosting platform's environment settings (never 
 
 ## 4. Production Security Considerations
 
-- **Unauthenticated routes (important):** The following route groups currently have **no** authentication middleware and should be placed behind private network controls, a reverse proxy, or future auth/RBAC before public internet exposure:
-  - `/api/providers/**` (including provider creation, updates, status toggles, service mappings, and quota updates)
-  - `POST /api/leads/[id]/retry`
-  - `GET /api/leads`, `GET /api/leads/[id]`, `GET /api/leads/[id]/assignments`, `GET /api/leads/[id]/attempts`
-  - `POST /api/subscribe`
-  - `GET /api/payments/events`
+- **Protected APIs:** All provider management endpoints (`/api/providers/**`), lead reads and retry (`GET /api/leads/**`, `POST /api/leads/[id]/retry`), `POST /api/subscribe`, and `GET /api/payments/events` require `x-admin-secret` matching `ADMIN_API_SECRET` (constant-time SHA-256 comparison, fail-closed `503`/`401`). The `/dashboard` page keeps the secret strictly in React memory.
+- **Public endpoints:** `GET /api/health`, `GET /api/services`, and `POST /api/leads` remain intentionally public. `POST /api/leads` applies a best-effort in-memory per-instance rate limit (`10` requests / minute / IP → `429 RATE_LIMITED`). For strict multi-instance enforcement at scale, add distributed rate limiting (e.g., Upstash Redis or Vercel Firewall).
 - **Test tools:** Leave `ALLOW_TEST_TOOLS` unset in production. Never point `TEST_DATABASE_URL` at a production database.
-- **Secrets:** Rotate and keep `PAYMENT_WEBHOOK_SECRET`, `NOTIFICATIONS_ADMIN_SECRET`, and `TEST_TOOLS_SECRET` independent.
-- **HTTPS:** Terminate TLS at your hosting provider or reverse proxy so secret headers (`x-webhook-signature`, `x-notifications-admin-secret`, `x-test-tools-secret`) are never sent over plaintext HTTP.
+- **Secrets:** Rotate and keep `ADMIN_API_SECRET`, `PAYMENT_WEBHOOK_SECRET`, `NOTIFICATIONS_ADMIN_SECRET`, and `TEST_TOOLS_SECRET` independent.
+- **HTTPS:** Terminate TLS at your hosting provider or reverse proxy so secret headers (`x-admin-secret`, `x-webhook-signature`, `x-notifications-admin-secret`, `x-test-tools-secret`) are never sent over plaintext HTTP.
 - **External notifications:** The default `simulatedNotificationSender` (`src/services/notification-sender.ts`) returns `{ ok: true }` without sending real emails or SMS. Integrate a real sender adapter before expecting external provider alerts.
-- **Rate limiting:** No application-level rate limiting is configured; apply rate limiting at the CDN, WAF, or reverse proxy layer.
 
 ---
 
 ## 5. Deployment Verification Checklist
 
 1. **Liveness check:** `GET /api/health` returns `200` with `{ "status": "ok", "service": "Prowider", "timestamp": "..." }`.
-2. **Database & seed check:** `GET /api/services` returns `200` with the 3 active services (`service-1`, `service-2`, `service-3`), and `GET /api/providers` returns the 8 seeded providers.
+2. **Public catalog check:** `GET /api/services` returns `200` with the 3 active services (`service-1`, `service-2`, `service-3`).
 3. **Frontend smoke check:**
-   - `/request-service` loads the service dropdown cleanly.
-   - `/dashboard` loads providers, quotas, and updates cleanly without console errors.
+   - `/request-service` loads the service dropdown cleanly and submits leads without authentication.
+   - `/dashboard` displays the Unlock prompt when locked and loads providers, quotas, and leads after entering `ADMIN_API_SECRET`.
 4. **Security checks:**
+   - `GET /api/providers` and `GET /api/leads` without `x-admin-secret` return `401 ADMIN_UNAUTHORIZED` (or `503` if unconfigured).
    - `GET /api/test-tools/overview` returns `403 TEST_TOOLS_DISABLED` when `ALLOW_TEST_TOOLS` is not `"true"`.
    - `POST /api/notifications/<uuid>/retry` without `x-notifications-admin-secret` returns `401 NOTIFICATIONS_UNAUTHORIZED` (or `503` if unconfigured).
    - `POST /api/webhook/payment-success` without a valid HMAC signature returns `401 INVALID_WEBHOOK_SIGNATURE`.

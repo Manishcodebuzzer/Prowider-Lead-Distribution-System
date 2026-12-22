@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { assertAdminAccess } from "@/lib/admin-auth";
 import { handleApiError, ValidationError } from "@/lib/errors";
 import {
   providerIdParamSchema,
@@ -11,7 +12,12 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     const { id } = providerIdParamSchema.parse(await context.params);
     const provider = await getProviderById(id);
@@ -23,6 +29,11 @@ export async function GET(_request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     const { id } = providerIdParamSchema.parse(await context.params);
 

@@ -9,9 +9,11 @@ import {
   CreditCard,
   Inbox,
   Loader2,
+  Lock,
   PauseCircle,
   RefreshCw,
   Search,
+  Unlock,
   Users,
 } from "lucide-react";
 
@@ -63,6 +65,7 @@ import { usePolling } from "./use-polling";
 
 const POLL_INTERVAL_MS = 5_000;
 const LEADS_PAGE_SIZE = 10;
+const ADMIN_SECRET_HEADER = "x-admin-secret";
 
 type StatusFilterValue = "ALL" | LeadStatus;
 
@@ -75,9 +78,15 @@ export function ProviderDashboard() {
     };
   }, []);
 
+  // Admin secret stays strictly in React memory — never persisted in storage, cookies, or URLs.
+  const [secretInput, setSecretInput] = useState("");
+  const [activeSecret, setActiveSecret] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   // Overview state (all providers)
   const [providers, setProviders] = useState<ProviderDto[]>([]);
-  const [providersLoading, setProvidersLoading] = useState(true);
+  const [providersLoading, setProvidersLoading] = useState(false);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
 
@@ -120,9 +129,14 @@ export function ProviderDashboard() {
   }, [searchInput]);
 
   // Keep refs to current selection/filters so polling callback always sees latest values.
+  const activeSecretRef = useRef(activeSecret);
   const selectedProviderIdRef = useRef(selectedProviderId);
   const selectedLeadIdRef = useRef(selectedLeadId);
   const filterRef = useRef({ debouncedSearch, statusFilter, page });
+
+  useEffect(() => {
+    activeSecretRef.current = activeSecret;
+  }, [activeSecret]);
 
   useEffect(() => {
     selectedProviderIdRef.current = selectedProviderId;
@@ -136,10 +150,41 @@ export function ProviderDashboard() {
     filterRef.current = { debouncedSearch, statusFilter, page };
   }, [debouncedSearch, statusFilter, page]);
 
-  const fetchProviders = useCallback(async (signal: AbortSignal) => {
+  const handleLock = useCallback((message?: string) => {
+    setActiveSecret(null);
+    activeSecretRef.current = null;
+    setSecretInput("");
+    setProviders([]);
+    setProvidersLoading(false);
+    setProvidersError(null);
+    setLastUpdatedAt(null);
+    setSelectedProviderId(null);
+    setSelectedProviderDetail(null);
+    setQuotas([]);
+    setLatestSubscription(null);
+    setDetailLoading(false);
+    setDetailError(null);
+    setSearchInput("");
+    setDebouncedSearch("");
+    setStatusFilter("ALL");
+    setPage(1);
+    setLeadsResponse(null);
+    setLeadsLoading(false);
+    setLeadsError(null);
+    setSelectedLeadId(null);
+    setSelectedLeadDetail(null);
+    setLeadDetailLoading(false);
+    setLeadDetailError(null);
+    setAuthError(message ?? null);
+  }, []);
+
+  const fetchProviders = useCallback(async (secret: string, signal: AbortSignal) => {
     const result = await apiGetPaginated<PaginatedResponse<ProviderDto>>(
       "/api/providers?page=1&limit=50&sortBy=name&sortOrder=asc",
-      { signal },
+      {
+        signal,
+        headers: { [ADMIN_SECRET_HEADER]: secret },
+      },
     );
     if (!mountedRef.current || signal.aborted) {
       return;
@@ -158,6 +203,7 @@ export function ProviderDashboard() {
 
   const fetchProviderContext = useCallback(
     async (
+      secret: string,
       providerId: string,
       filters: { debouncedSearch: string; statusFilter: StatusFilterValue; page: number },
       signal: AbortSignal,
@@ -176,18 +222,24 @@ export function ProviderDashboard() {
         leadParams.set("search", filters.debouncedSearch);
       }
 
+      const requestOptions = {
+        signal,
+        headers: { [ADMIN_SECRET_HEADER]: secret },
+      };
+
       const [detail, quotaList, subscriptions, leads] = await Promise.all([
-        apiGet<ProviderDetailDto>(`/api/providers/${providerId}`, { signal }),
-        apiGet<ProviderQuotaDto[]>(`/api/providers/${providerId}/quotas?limit=6`, {
-          signal,
-        }),
+        apiGet<ProviderDetailDto>(`/api/providers/${providerId}`, requestOptions),
+        apiGet<ProviderQuotaDto[]>(
+          `/api/providers/${providerId}/quotas?limit=6`,
+          requestOptions,
+        ),
         apiGetPaginated<PaginatedResponse<SubscriptionDto>>(
           `/api/providers/${providerId}/subscriptions?page=1&limit=1`,
-          { signal },
+          requestOptions,
         ),
         apiGetPaginated<PaginatedResponse<LeadDto>>(
           `/api/leads?${leadParams.toString()}`,
-          { signal },
+          requestOptions,
         ),
       ]);
 
@@ -206,9 +258,10 @@ export function ProviderDashboard() {
   );
 
   const fetchLeadDetail = useCallback(
-    async (leadId: string, signal: AbortSignal) => {
+    async (secret: string, leadId: string, signal: AbortSignal) => {
       const lead = await apiGet<LeadDetailDto>(`/api/leads/${leadId}`, {
         signal,
+        headers: { [ADMIN_SECRET_HEADER]: secret },
       });
       if (!mountedRef.current || signal.aborted) {
         return;
@@ -219,13 +272,68 @@ export function ProviderDashboard() {
     [],
   );
 
+  const handleUnlock = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const candidate = secretInput.trim();
+    if (!candidate) {
+      setAuthError("Enter the admin secret to unlock the dashboard.");
+      return;
+    }
+
+    setUnlocking(true);
+    setAuthError(null);
+    try {
+      const controller = new AbortController();
+      const result = await apiGetPaginated<PaginatedResponse<ProviderDto>>(
+        "/api/providers?page=1&limit=50&sortBy=name&sortOrder=asc",
+        {
+          signal: controller.signal,
+          headers: { [ADMIN_SECRET_HEADER]: candidate },
+        },
+      );
+      if (!mountedRef.current) {
+        return;
+      }
+      activeSecretRef.current = candidate;
+      setActiveSecret(candidate);
+      setSecretInput("");
+      setProviders(result.data);
+      setProvidersLoading(false);
+      setProvidersError(null);
+      setLastUpdatedAt(new Date().toISOString());
+      setSelectedProviderId(result.data[0]?.id ?? null);
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setAuthError(
+        error instanceof ApiClientError
+          ? error.message
+          : "Unable to verify admin secret.",
+      );
+    } finally {
+      if (mountedRef.current) {
+        setUnlocking(false);
+      }
+    }
+  };
+
   // Unified polling task: refreshes overview + currently selected provider/lead.
-  // Never erases previously loaded data when a poll fails.
+  // Never erases previously loaded data when a transient poll fails, and locks on 401.
   const runDashboardPoll = useCallback(
     async (signal: AbortSignal) => {
+      const secret = activeSecretRef.current;
+      if (!secret) {
+        return;
+      }
+
       try {
-        await fetchProviders(signal);
+        await fetchProviders(secret, signal);
       } catch (error) {
+        if (error instanceof ApiClientError && error.status === 401) {
+          handleLock("Invalid admin secret. Dashboard has been locked.");
+          return;
+        }
         if (!isAbortError(error) && mountedRef.current) {
           setProvidersError(
             error instanceof ApiClientError
@@ -242,8 +350,12 @@ export function ProviderDashboard() {
       const providerId = selectedProviderIdRef.current;
       if (providerId && !signal.aborted) {
         try {
-          await fetchProviderContext(providerId, filterRef.current, signal);
+          await fetchProviderContext(secret, providerId, filterRef.current, signal);
         } catch (error) {
+          if (error instanceof ApiClientError && error.status === 401) {
+            handleLock("Invalid admin secret. Dashboard has been locked.");
+            return;
+          }
           if (!isAbortError(error) && mountedRef.current) {
             setDetailError(
               error instanceof ApiClientError
@@ -257,8 +369,12 @@ export function ProviderDashboard() {
       const leadId = selectedLeadIdRef.current;
       if (leadId && !signal.aborted) {
         try {
-          await fetchLeadDetail(leadId, signal);
+          await fetchLeadDetail(secret, leadId, signal);
         } catch (error) {
+          if (error instanceof ApiClientError && error.status === 401) {
+            handleLock("Invalid admin secret. Dashboard has been locked.");
+            return;
+          }
           if (!isAbortError(error) && mountedRef.current) {
             setLeadDetailError(
               error instanceof ApiClientError
@@ -269,29 +385,34 @@ export function ProviderDashboard() {
         }
       }
     },
-    [fetchProviders, fetchProviderContext, fetchLeadDetail],
+    [fetchProviders, fetchProviderContext, fetchLeadDetail, handleLock],
   );
 
   const { isRefreshing, isPausedByVisibility, refresh } = usePolling({
     intervalMs: POLL_INTERVAL_MS,
-    enabled: true,
+    enabled: activeSecret !== null,
     onPoll: runDashboardPoll,
   });
 
   // Immediately fetch selected provider context when provider or lead filters change.
   useEffect(() => {
-    if (!selectedProviderId) {
+    if (!activeSecret || !selectedProviderId) {
       return;
     }
 
     const controller = new AbortController();
 
     fetchProviderContext(
+      activeSecret,
       selectedProviderId,
       { debouncedSearch, statusFilter, page },
       controller.signal,
     )
       .catch((error) => {
+        if (error instanceof ApiClientError && error.status === 401) {
+          handleLock("Invalid admin secret. Dashboard has been locked.");
+          return;
+        }
         if (!isAbortError(error) && mountedRef.current) {
           const message =
             error instanceof ApiClientError
@@ -310,23 +431,29 @@ export function ProviderDashboard() {
 
     return () => controller.abort();
   }, [
+    activeSecret,
     selectedProviderId,
     debouncedSearch,
     statusFilter,
     page,
     fetchProviderContext,
+    handleLock,
   ]);
 
   // Immediately fetch lead details when a lead is selected.
   useEffect(() => {
-    if (!selectedLeadId) {
+    if (!activeSecret || !selectedLeadId) {
       return;
     }
 
     const controller = new AbortController();
 
-    fetchLeadDetail(selectedLeadId, controller.signal)
+    fetchLeadDetail(activeSecret, selectedLeadId, controller.signal)
       .catch((error) => {
+        if (error instanceof ApiClientError && error.status === 401) {
+          handleLock("Invalid admin secret. Dashboard has been locked.");
+          return;
+        }
         if (!isAbortError(error) && mountedRef.current) {
           setLeadDetailError(
             error instanceof ApiClientError
@@ -342,7 +469,7 @@ export function ProviderDashboard() {
       });
 
     return () => controller.abort();
-  }, [selectedLeadId, fetchLeadDetail]);
+  }, [activeSecret, selectedLeadId, fetchLeadDetail, handleLock]);
 
   const handleSelectLead = (leadId: string) => {
     if (leadId === selectedLeadId) {
@@ -401,6 +528,62 @@ export function ProviderDashboard() {
     totalPages: 0,
   };
 
+  if (!activeSecret) {
+    return (
+      <Card className="mx-auto max-w-lg">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Lock className="size-4 text-muted-foreground" aria-hidden="true" />
+            Unlock Provider Dashboard
+          </CardTitle>
+          <CardDescription>
+            Enter the server-configured <code>ADMIN_API_SECRET</code> to view
+            providers, quotas, subscriptions, and assigned leads. The secret is
+            kept only in React memory and is never saved to browser storage,
+            cookies, or URLs.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleUnlock} className="space-y-4">
+            {authError ? (
+              <Alert variant="destructive">
+                <AlertTitle>Authentication Failed</AlertTitle>
+                <AlertDescription>{authError}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="space-y-2">
+              <Label htmlFor="dashboard-admin-secret">Admin Secret</Label>
+              <Input
+                id="dashboard-admin-secret"
+                type="password"
+                autoComplete="off"
+                placeholder="Enter ADMIN_API_SECRET"
+                value={secretInput}
+                onChange={(event) => setSecretInput(event.target.value)}
+                disabled={unlocking}
+              />
+            </div>
+
+            <Button type="submit" disabled={unlocking} className="w-full">
+              {unlocking ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  Verifying...
+                </>
+              ) : (
+                <>
+                  <Unlock className="size-4" aria-hidden="true" />
+                  Unlock Dashboard
+                </>
+              )}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-8">
       {/* Live status & manual refresh bar */}
@@ -429,19 +612,30 @@ export function ProviderDashboard() {
           ) : null}
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void refresh()}
-          disabled={isRefreshing}
-        >
-          <RefreshCw
-            className={cn("size-3.5", isRefreshing && "animate-spin")}
-            aria-hidden="true"
-          />
-          {isRefreshing ? "Refreshing..." : "Refresh Now"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void refresh()}
+            disabled={isRefreshing}
+          >
+            <RefreshCw
+              className={cn("size-3.5", isRefreshing && "animate-spin")}
+              aria-hidden="true"
+            />
+            {isRefreshing ? "Refreshing..." : "Refresh Now"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => handleLock()}
+          >
+            <Lock className="size-3.5" aria-hidden="true" />
+            Lock Dashboard
+          </Button>
+        </div>
       </div>
 
       {/* Summary metrics */}

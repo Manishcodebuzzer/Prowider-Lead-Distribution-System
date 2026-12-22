@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
 
+import { assertAdminAccess } from "@/lib/admin-auth";
 import { handleApiError } from "@/lib/errors";
 import { paymentEventListQuerySchema } from "@/lib/validations/subscription";
 import { listPaymentEvents } from "@/services/subscription.service";
 
 export async function GET(request: Request) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     const { searchParams } = new URL(request.url);
     const rawQuery: Record<string, string> = {};

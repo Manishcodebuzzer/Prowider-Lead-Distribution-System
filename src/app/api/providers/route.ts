@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { assertAdminAccess } from "@/lib/admin-auth";
 import { handleApiError, ValidationError } from "@/lib/errors";
 import {
   createProviderSchema,
@@ -8,6 +9,11 @@ import {
 import { createProvider, listProviders } from "@/services/provider.service";
 
 export async function POST(request: Request) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     let body: unknown;
     try {
@@ -26,6 +32,11 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  const authError = assertAdminAccess(request);
+  if (authError) {
+    return authError;
+  }
+
   try {
     const { searchParams } = new URL(request.url);
     const rawQuery: Record<string, string> = {};
