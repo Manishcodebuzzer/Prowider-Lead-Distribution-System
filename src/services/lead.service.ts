@@ -19,6 +19,8 @@ import {
   allocateLeadAtomically,
   recordBusinessAllocationFailure,
 } from "@/services/allocation.service";
+import type { NotificationSender } from "@/services/notification-sender";
+import { dispatchNotificationsForAssignments } from "@/services/notification.service";
 import type {
   AllocationAttemptDto,
   CreateLeadResultDto,
@@ -41,6 +43,7 @@ import type {
  */
 export interface LeadServiceOptions {
   prisma?: PrismaClient;
+  notificationSender?: NotificationSender;
 }
 
 export async function createAndAllocateLead(
@@ -113,8 +116,9 @@ export async function createAndAllocateLead(
     throw error;
   }
 
+  let allocated: CreateLeadResultDto;
   try {
-    return await allocateLeadAtomically(prisma, {
+    allocated = await allocateLeadAtomically(prisma, {
       leadId: captured.leadId,
       attemptId: captured.attemptId,
       serviceId: service.id,
@@ -139,6 +143,26 @@ export async function createAndAllocateLead(
     // and attempt as PENDING for safe investigation/recovery.
     throw error;
   }
+
+  // Deliver notifications strictly outside the allocation transaction.
+  // Any notification error must never fail or roll back the committed allocation.
+  try {
+    await dispatchNotificationsForAssignments(
+      prisma,
+      allocated.assignments.map((assignment) => assignment.id),
+      options?.notificationSender
+        ? { sender: options.notificationSender }
+        : undefined,
+    );
+  } catch (error) {
+    console.error(
+      "Notification dispatch error:",
+      error instanceof Error ? error.name : "UnknownError",
+    );
+    // Intentionally swallowed to preserve committed lead allocation.
+  }
+
+  return allocated;
 }
 
 export async function listLeads(
@@ -378,8 +402,9 @@ export async function retryLeadAllocation(
     };
   }, ALLOCATION_TRANSACTION_OPTIONS);
 
+  let allocated: CreateLeadResultDto;
   try {
-    return await allocateLeadAtomically(prisma, {
+    allocated = await allocateLeadAtomically(prisma, {
       leadId: captured.leadId,
       attemptId: captured.attemptId,
       serviceId: captured.serviceId,
@@ -419,4 +444,24 @@ export async function retryLeadAllocation(
     // Unexpected infrastructure/database failure: leave lead eligible for safe recovery.
     throw error;
   }
+
+  // Deliver notifications strictly outside the allocation transaction.
+  // Any notification error must never fail or roll back the committed allocation.
+  try {
+    await dispatchNotificationsForAssignments(
+      prisma,
+      allocated.assignments.map((assignment) => assignment.id),
+      options?.notificationSender
+        ? { sender: options.notificationSender }
+        : undefined,
+    );
+  } catch (error) {
+    console.error(
+      "Notification dispatch error:",
+      error instanceof Error ? error.name : "UnknownError",
+    );
+    // Intentionally swallowed to preserve committed lead allocation.
+  }
+
+  return allocated;
 }

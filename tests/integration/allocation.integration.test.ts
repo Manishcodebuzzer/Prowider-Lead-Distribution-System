@@ -596,7 +596,8 @@ describe("Allocation engine integration & concurrency (isolated DB)", () => {
 
   it("handles high-contention simultaneous allocations for the same service without over-quota", async () => {
     const client = db();
-    const outcomes = await Promise.all(
+    // Wait for every concurrent allocation to settle before asserting or running next beforeEach TRUNCATE.
+    const settled = await Promise.allSettled(
       Array.from({ length: 12 }, (_, i) =>
         createAndAllocateLead(
           {
@@ -609,6 +610,12 @@ describe("Allocation engine integration & concurrency (isolated DB)", () => {
           { prisma: client },
         ),
       ),
+    );
+
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(rejected).toEqual([]);
+    const outcomes = settled.flatMap((s) =>
+      s.status === "fulfilled" ? [s.value] : [],
     );
 
     const allocated = outcomes.filter((o) => o.lead.status === LeadStatus.ALLOCATED);
@@ -668,8 +675,15 @@ describe("Allocation engine integration & concurrency (isolated DB)", () => {
       })),
     ];
 
-    const outcomes = await Promise.all(
+    // Wait for every concurrent allocation to settle before asserting or running next beforeEach TRUNCATE.
+    const settled = await Promise.allSettled(
       requests.map((req) => createAndAllocateLead(req, { prisma: client })),
+    );
+
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(rejected).toEqual([]);
+    const outcomes = settled.flatMap((s) =>
+      s.status === "fulfilled" ? [s.value] : [],
     );
 
     const allocatedLeads = outcomes.filter(

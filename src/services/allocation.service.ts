@@ -13,6 +13,7 @@ import {
   selectProvidersForService,
   type AllocationCandidate,
 } from "@/services/allocation-selector";
+import { ensureNotificationsForAssignments } from "@/services/notification.service";
 import type {
   AllocationAttemptDto,
   LeadAssignmentDto,
@@ -154,6 +155,7 @@ export async function allocateLeadAtomically(
       INNER JOIN "provider_services" ps ON ps."provider_id" = p."id"
       WHERE ps."service_id" = ${params.serviceId}::uuid
         AND p."email" IN (${Prisma.join(candidateEmails)})
+      ORDER BY p."id" ASC
     `;
 
     // 4. Lazily ensure monthly quota rows exist for the current UTC month.
@@ -214,31 +216,40 @@ export async function allocateLeadAtomically(
       stateRow.rotation_index,
     );
 
-    // 7. Atomically increment quotas in deterministic order with guard check.
+    // 7. Atomically increment quotas in a single guarded batch statement.
     const selectedIdsSorted = selection.selectedProviders
       .map((provider) => provider.id)
       .sort();
-    for (const providerId of selectedIdsSorted) {
-      const affected = await tx.$executeRaw`
-        UPDATE "provider_monthly_quotas"
-        SET "used_count" = "used_count" + 1, "updated_at" = NOW()
-        WHERE "provider_id" = ${providerId}::uuid
-          AND "month" = ${monthIso}::date
-          AND "used_count" < "quota_limit"
-      `;
-      if (affected !== 1) {
-        throw new Error(
-          "Quota update invariant violated during atomic allocation",
-        );
-      }
+    const selectedIdSql = selectedIdsSorted.map(
+      (providerId) => Prisma.sql`${providerId}::uuid`,
+    );
+    const affected =
+      selectedIdSql.length === 0
+        ? 0
+        : await tx.$executeRaw`
+            UPDATE "provider_monthly_quotas"
+            SET "used_count" = "used_count" + 1, "updated_at" = NOW()
+            WHERE "month" = ${monthIso}::date
+              AND "used_count" < "quota_limit"
+              AND "provider_id" IN (${Prisma.join(selectedIdSql)})
+          `;
+    if (affected !== selectedIdsSorted.length) {
+      throw new Error(
+        "Quota update invariant violated during atomic allocation",
+      );
     }
 
     // 8. Persist assignments, advance rotation index, and finalize lead + attempt.
-    await tx.leadAssignment.createMany({
+    const createdAssignments = await tx.leadAssignment.createManyAndReturn({
       data: selection.selectedProviders.map((provider) => ({
         leadId: params.leadId,
         providerId: provider.id,
       })),
+      select: {
+        id: true,
+        providerId: true,
+        assignedAt: true,
+      },
     });
 
     await tx.allocationState.update({
@@ -247,43 +258,42 @@ export async function allocateLeadAtomically(
     });
 
     const completedAt = new Date();
-    const [updatedLead, updatedAttempt, persistedAssignments] =
-      await Promise.all([
-        tx.lead.update({
-          where: { id: params.leadId },
-          data: {
-            status: LeadStatus.ALLOCATED,
-            allocationFailureReason: null,
+    const [updatedLead, updatedAttempt] = await Promise.all([
+      tx.lead.update({
+        where: { id: params.leadId },
+        data: {
+          status: LeadStatus.ALLOCATED,
+          allocationFailureReason: null,
+        },
+        include: {
+          service: {
+            select: { id: true, name: true, slug: true },
           },
-          include: {
-            service: {
-              select: { id: true, name: true, slug: true },
-            },
-          },
-        }),
-        tx.allocationAttempt.update({
-          where: { id: params.attemptId },
-          data: {
-            status: AllocationAttemptStatus.SUCCEEDED,
-            failureReason: null,
-            completedAt,
-          },
-        }),
-        tx.leadAssignment.findMany({
-          where: { leadId: params.leadId },
-          orderBy: { assignedAt: "asc" },
-          include: {
-            provider: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                isActive: true,
-              },
-            },
-          },
-        }),
-      ]);
+        },
+      }),
+      tx.allocationAttempt.update({
+        where: { id: params.attemptId },
+        data: {
+          status: AllocationAttemptStatus.SUCCEEDED,
+          failureReason: null,
+          completedAt,
+        },
+      }),
+    ]);
+
+    const providerById = new Map(
+      selection.selectedProviders.map((provider) => [provider.id, provider]),
+    );
+    const sortedAssignments = [...createdAssignments].sort(
+      (a, b) => a.assignedAt.getTime() - b.assignedAt.getTime(),
+    );
+
+    // Idempotently create one durable PENDING notification per assignment inside
+    // the allocation transaction. Delivery strictly happens post-commit.
+    await ensureNotificationsForAssignments(
+      tx,
+      sortedAssignments.map((assignment) => assignment.id),
+    );
 
     return {
       lead: {
@@ -298,14 +308,17 @@ export async function allocateLeadAtomically(
         createdAt: updatedLead.createdAt.toISOString(),
         updatedAt: updatedLead.updatedAt.toISOString(),
       },
-      assignments: persistedAssignments.map((assignment) => ({
-        id: assignment.id,
-        providerId: assignment.provider.id,
-        providerName: assignment.provider.name,
-        providerEmail: assignment.provider.email,
-        providerIsActive: assignment.provider.isActive,
-        assignedAt: assignment.assignedAt.toISOString(),
-      })),
+      assignments: sortedAssignments.map((assignment) => {
+        const provider = providerById.get(assignment.providerId)!;
+        return {
+          id: assignment.id,
+          providerId: provider.id,
+          providerName: provider.name,
+          providerEmail: provider.email,
+          providerIsActive: provider.isActive,
+          assignedAt: assignment.assignedAt.toISOString(),
+        };
+      }),
       attempt: {
         id: updatedAttempt.id,
         status: updatedAttempt.status,

@@ -67,6 +67,23 @@ export function getTestToolsSecret(): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+const notificationsAdminSecretSchema = z
+  .string()
+  .trim()
+  .min(16, "NOTIFICATIONS_ADMIN_SECRET must be at least 16 characters");
+
+/**
+ * Lazily validates and returns the dedicated server-side secret protecting
+ * notification retry endpoints. Returns null if missing or too short so callers
+ * fail closed without leaking environment values.
+ */
+export function getNotificationsAdminSecret(): string | null {
+  const parsed = notificationsAdminSecretSchema.safeParse(
+    process.env.NOTIFICATIONS_ADMIN_SECRET,
+  );
+  return parsed.success ? parsed.data : null;
+}
+
 /**
  * Test tools are disabled in production unless ALLOW_TEST_TOOLS="true" is explicitly set.
  */
